@@ -1,6 +1,6 @@
 # MemoryVault
 
-![CI](https://github.com/OWNER/memoryvault/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Tangella-Manoj/memoryvault/actions/workflows/ci.yml/badge.svg)
 
 People save hundreds of articles, videos, and tweets they mean to revisit — and almost never do. MemoryVault is an intelligence layer over your saved links: it detects what each item is about, understands the emotional and life context you saved it in, and proactively resurfaces forgotten items when they're actually relevant again, instead of leaving them to rot in a bookmarks folder.
 
