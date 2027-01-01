@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { X, Check, Clipboard, Sparkles, Video, Globe } from 'lucide-react'
+import { X, Check, Clipboard, Sparkles, Video } from 'lucide-react'
 import toast from 'react-hot-toast'
 import api from '../../lib/api'
 import { useUiStore } from '../../stores/uiStore'

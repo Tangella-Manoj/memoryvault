@@ -58,7 +58,6 @@ export default function Vault() {
     }
   }
 
-  const isSearching = query.trim().length > 0 && (searchResults.length > 0 || searching || searchError)
   const items = query.trim() && searchResults.length
     ? searchResults.map((r) => r.item)
     : (paged?.content ?? []).filter((i) => !contentType || i.contentType === contentType)
