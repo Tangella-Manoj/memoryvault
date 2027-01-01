@@ -20,6 +20,13 @@ public interface VaultItemRepository extends JpaRepository<VaultItem, Long>, Jpa
 
     List<VaultItem> findByStatusAndEmbeddingIsNull(ItemStatus status);
 
+    List<VaultItem> findByStatus(ItemStatus status);
+
+    java.util.Optional<VaultItem> findFirstByUser_IdAndUrlOrderBySavedAtDesc(Long userId, String url);
+
+    @Query("select distinct v from VaultItem v left join fetch v.tags where v.user.id = :userId order by v.savedAt desc")
+    List<VaultItem> findAllWithTagsByUserId(@Param("userId") Long userId);
+
     long countByUserId(Long userId);
 
     boolean existsByUserIdAndExternalId(Long userId, String externalId);

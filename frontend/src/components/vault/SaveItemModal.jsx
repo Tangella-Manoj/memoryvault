@@ -63,6 +63,7 @@ export default function SaveItemModal() {
   const open = useUiStore((s) => s.saveModalOpen)
   const close = useUiStore((s) => s.closeSaveModal)
   const addItem = useVaultStore((s) => s.addItem)
+  const markSaved = useUiStore((s) => s.markSaved)
   const [url, setUrl] = useState('')
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -98,6 +99,7 @@ export default function SaveItemModal() {
         source: platform?.source || 'WEB',
       })
       addItem(response.data.data)
+      markSaved()
       setSaved(true)
       setTimeout(() => {
         setSaved(false)

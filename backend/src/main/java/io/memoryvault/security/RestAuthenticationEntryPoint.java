@@ -15,11 +15,19 @@ import org.springframework.stereotype.Component;
  * 401 (missing/invalid/expired token — retry with credentials) in the app's normal
  * {@link ApiResponse} envelope, keeping 403 meaningful for actual authorization failures
  * (see {@code SecurityUtil.requireSelfOrAdmin}).
+ *
+ * Uses the Spring-managed {@link ObjectMapper} so {@code Instant} timestamps serialize.
+ * A bare {@code new ObjectMapper()} cannot write {@code java.time.Instant} and used to
+ * throw inside this entry point, which Tomcat then replaced with its default HTML 401 page.
  */
 @Component
 public class RestAuthenticationEntryPoint implements AuthenticationEntryPoint {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
+
+    public RestAuthenticationEntryPoint(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
 
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response, AuthenticationException authException)

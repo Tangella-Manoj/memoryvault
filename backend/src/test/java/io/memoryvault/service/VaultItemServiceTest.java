@@ -77,6 +77,8 @@ class VaultItemServiceTest {
         User user = User.builder().id(1L).email("user@test.com").build();
         when(userRepository.getReferenceById(1L)).thenReturn(user);
 
+        when(vaultItemRepository.findFirstByUser_IdAndUrlOrderBySavedAtDesc(1L, "https://example.com/article"))
+                .thenReturn(Optional.empty());
         when(vaultItemRepository.save(any(VaultItem.class))).thenAnswer(i -> {
             VaultItem item = i.getArgument(0);
             item.setId(99L);
@@ -201,13 +203,13 @@ class VaultItemServiceTest {
         VaultItem item1 = VaultItem.builder().id(1L).user(user).url("https://one.com").status(ItemStatus.PROCESSED).build();
         VaultItem item2 = VaultItem.builder().id(2L).user(user).url("https://two.com").status(ItemStatus.PROCESSED).build();
 
-        when(vaultItemRepository.findByUserIdOrderBySavedAtDesc(eq(1L), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(item1, item2)));
+        when(vaultItemRepository.findAllWithTagsByUserId(1L))
+                .thenReturn(List.of(item1, item2));
 
         ScoredVaultItem high = new ScoredVaultItem(item1, 0.85, "Strong keyword match");
-        ScoredVaultItem low = new ScoredVaultItem(item2, 0.15, "Weak correlation"); // below 0.30 threshold
+        ScoredVaultItem low = new ScoredVaultItem(item2, 0.05, "Weak correlation"); // below 0.12 threshold
 
-        when(contextDetector.rank("kubernetes", List.of(item1, item2), 2))
+        when(contextDetector.rankForSearch("kubernetes", List.of(item1, item2)))
                 .thenReturn(List.of(high, low));
 
         List<SearchResultItem> results = vaultItemService.search(1L, "kubernetes");
@@ -232,11 +234,11 @@ class VaultItemServiceTest {
                 .importanceScore(new BigDecimal("0.9000"))
                 .build();
 
-        when(vaultItemRepository.findByUserIdOrderBySavedAtDesc(eq(1L), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(item)));
+        when(vaultItemRepository.findAllWithTagsByUserId(1L))
+                .thenReturn(List.of(item));
 
         ScoredVaultItem scored = new ScoredVaultItem(item, 0.88, "Relevant article");
-        when(contextDetector.rank("spring", List.of(item), 1))
+        when(contextDetector.rankForSearch("spring", List.of(item)))
                 .thenReturn(List.of(scored));
 
         List<ChromeSearchResult> results = vaultItemService.chromeSearch(1L, "spring");

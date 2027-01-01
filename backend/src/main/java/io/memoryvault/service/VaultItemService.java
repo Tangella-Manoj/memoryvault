@@ -65,6 +65,11 @@ public class VaultItemService {
 
     @Transactional
     public VaultItemResponse save(Long userId, SaveVaultItemRequest request) {
+        var existing = vaultItemRepository.findFirstByUser_IdAndUrlOrderBySavedAtDesc(userId, request.url());
+        if (existing.isPresent()) {
+            return VaultItemResponse.from(existing.get());
+        }
+
         User user = userRepository.getReferenceById(userId);
 
         ItemSource source = request.source();
@@ -158,16 +163,15 @@ public class VaultItemService {
         return VaultItemResponse.from(item);
     }
 
-    /** Cosine-similarity floor below which a semantic search result is considered unrelated. */
-    private static final double SEMANTIC_SIMILARITY_THRESHOLD = 0.30;
+    /** Floor below which a search hit is treated as unrelated noise. */
+    private static final double SEARCH_SCORE_THRESHOLD = 0.12;
 
     @Transactional(readOnly = true)
     public List<SearchResultItem> search(Long userId, String query) {
-        List<VaultItem> candidates = processedItemsFor(userId);
-        int total = candidates.size();
+        List<VaultItem> candidates = searchableItemsFor(userId);
 
-        return contextDetector.rank(query, candidates, total).stream()
-                .filter(scored -> scored.score() > SEMANTIC_SIMILARITY_THRESHOLD)
+        return contextDetector.rankForSearch(query, candidates).stream()
+                .filter(scored -> scored.score() >= SEARCH_SCORE_THRESHOLD)
                 .map(this::toSearchResult)
                 .collect(Collectors.toList());
     }
@@ -183,10 +187,10 @@ public class VaultItemService {
      */
     @Transactional(readOnly = true)
     public List<io.memoryvault.dto.chrome.ChromeSearchResult> chromeSearch(Long userId, String query) {
-        List<VaultItem> candidates = processedItemsFor(userId);
-        int total = candidates.size();
+        List<VaultItem> candidates = searchableItemsFor(userId);
 
-        return contextDetector.rank(query, candidates, total).stream()
+        return contextDetector.rankForSearch(query, candidates).stream()
+                .filter(scored -> scored.score() >= SEARCH_SCORE_THRESHOLD)
                 .limit(5)
                 .map(scored -> {
                     VaultItem item = scored.item();
@@ -271,6 +275,11 @@ public class VaultItemService {
                 .stream()
                 .filter(v -> v.getStatus() == ItemStatus.PROCESSED)
                 .collect(Collectors.toList());
+    }
+
+    /** Search includes items still processing or whose fetch failed, using URL/title text. */
+    private List<VaultItem> searchableItemsFor(Long userId) {
+        return vaultItemRepository.findAllWithTagsByUserId(userId);
     }
 
     private SearchResultItem toSearchResult(ScoredVaultItem scored) {

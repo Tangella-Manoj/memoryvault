@@ -107,7 +107,13 @@ public class ContentIntelligenceService {
                 return;
             }
 
-            OpenGraphMetadata metadata = fetchWithDeadline(url);
+            OpenGraphMetadata metadata;
+            try {
+                metadata = fetchWithDeadline(url);
+            } catch (Exception fetchEx) {
+                log.warn("Fetch failed for vault item {} ({}): {}", vaultItemId, url, fetchEx.toString());
+                metadata = openGraphExtractor.fallback(url);
+            }
             EnrichmentResult result = computeEnrichment(url, metadata);
             applyAndSave(vaultItemId, result, ItemStatus.PROCESSED);
         } catch (Throwable ex) {
@@ -223,8 +229,8 @@ public class ContentIntelligenceService {
             return;
         }
 
-        if (item.getTitle() == null && result.title() != null) {
-            item.setTitle(result.title());
+        if (item.getTitle() == null) {
+            item.setTitle(result.title() != null ? result.title() : item.getUrl());
         }
         item.setOgImageUrl(result.ogImageUrl());
         item.setContentType(result.contentType());

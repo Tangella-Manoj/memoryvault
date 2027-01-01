@@ -27,4 +27,12 @@ public interface AIService {
      *         or fails
      */
     Optional<List<Float>> generateEmbedding(String text);
+
+    /**
+     * Grounded answer for "ask your vault". Default is empty so test/no-op providers
+     * fall back to an extractive answer assembled from retrieved sources.
+     */
+    default Optional<String> generateAnswer(String question, String groundedContext) {
+        return Optional.empty();
+    }
 }
