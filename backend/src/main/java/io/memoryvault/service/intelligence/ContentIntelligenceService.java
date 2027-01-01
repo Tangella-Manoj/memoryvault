@@ -11,6 +11,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -61,13 +63,20 @@ public class ContentIntelligenceService {
     private final AIService aiService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    // enrich() calls applyAndSave()/markFailed() on this same instance, which bypasses
+    // Spring's @Transactional proxy. Once Groq started returning tags, touching the lazy
+    // tags collection outside a session threw LazyInitializationException and the item
+    // was marked FAILED. Run those writes through an explicit transaction instead.
+    private final TransactionTemplate transactionTemplate;
+
     public ContentIntelligenceService(
             VaultItemRepository vaultItemRepository,
             TagRepository tagRepository,
             OpenGraphExtractor openGraphExtractor,
             ContentTypeDetector contentTypeDetector,
             ContextKeywordDetector contextKeywordDetector,
-            AIService aiService
+            AIService aiService,
+            PlatformTransactionManager transactionManager
     ) {
         this.vaultItemRepository = vaultItemRepository;
         this.tagRepository = tagRepository;
@@ -75,6 +84,7 @@ public class ContentIntelligenceService {
         this.contentTypeDetector = contentTypeDetector;
         this.contextKeywordDetector = contextKeywordDetector;
         this.aiService = aiService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -216,8 +226,11 @@ public class ContentIntelligenceService {
      * @param result      previously computed enrichment data
      * @param status      terminal status to set (PROCESSED on success)
      */
-    @Transactional
     void applyAndSave(Long vaultItemId, EnrichmentResult result, ItemStatus status) {
+        transactionTemplate.executeWithoutResult(tx -> applyAndSaveInTransaction(vaultItemId, result, status));
+    }
+
+    private void applyAndSaveInTransaction(Long vaultItemId, EnrichmentResult result, ItemStatus status) {
         VaultItem item = vaultItemRepository.findById(vaultItemId).orElse(null);
         if (item == null) {
             return;
@@ -252,12 +265,12 @@ public class ContentIntelligenceService {
         vaultItemRepository.save(item);
     }
 
-    @Transactional
     void markFailed(Long vaultItemId) {
-        vaultItemRepository.findById(vaultItemId).ifPresent(item -> {
-            item.setStatus(ItemStatus.FAILED);
-            vaultItemRepository.save(item);
-        });
+        transactionTemplate.executeWithoutResult(tx ->
+            vaultItemRepository.findById(vaultItemId).ifPresent(item -> {
+                item.setStatus(ItemStatus.FAILED);
+                vaultItemRepository.save(item);
+            }));
     }
 
     private BigDecimal computeInitialImportance(boolean hasImage, boolean hasSummary, int tagCount) {
