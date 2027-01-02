@@ -49,6 +49,9 @@ export default function ItemCard({ item, reason, onDelete }) {
             {item.status === 'PROCESSING' && (
               <span className="text-xs text-slate-400">Processing…</span>
             )}
+            {item.status === 'FAILED' && (
+              <span className="text-xs text-amber-600">Saved, enrichment retrying</span>
+            )}
           </div>
           <button
             type="button"

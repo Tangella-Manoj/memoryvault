@@ -1,11 +1,14 @@
 package io.memoryvault.controller;
 
 import io.memoryvault.dto.ApiResponse;
+import io.memoryvault.dto.vault.AskVaultRequest;
+import io.memoryvault.dto.vault.AskVaultResponse;
 import io.memoryvault.dto.vault.SaveVaultItemRequest;
 import io.memoryvault.dto.vault.SearchResultItem;
 import io.memoryvault.dto.vault.VaultItemResponse;
 import io.memoryvault.exception.ApiException;
 import io.memoryvault.security.SecurityUtil;
+import io.memoryvault.service.AskVaultService;
 import io.memoryvault.service.VaultItemService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -23,9 +26,11 @@ import java.util.List;
 public class VaultItemController {
 
     private final VaultItemService vaultItemService;
+    private final AskVaultService askVaultService;
 
-    public VaultItemController(VaultItemService vaultItemService) {
+    public VaultItemController(VaultItemService vaultItemService, AskVaultService askVaultService) {
         this.vaultItemService = vaultItemService;
+        this.askVaultService = askVaultService;
     }
 
     @GetMapping
@@ -48,6 +53,12 @@ public class VaultItemController {
     public ApiResponse<VaultItemResponse> getById(@PathVariable Long id) {
         Long userId = SecurityUtil.currentUserId();
         return ApiResponse.success(vaultItemService.getById(userId, id), "Item retrieved");
+    }
+
+    @PostMapping("/ask")
+    public ApiResponse<AskVaultResponse> ask(@Valid @RequestBody AskVaultRequest request) {
+        Long userId = SecurityUtil.currentUserId();
+        return ApiResponse.success(askVaultService.ask(userId, request.question()), "Vault answer");
     }
 
     @GetMapping("/search")

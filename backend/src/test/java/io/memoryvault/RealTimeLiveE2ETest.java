@@ -233,9 +233,13 @@ class RealTimeLiveE2ETest {
 
     @Test
     @Order(8)
-    void live_unauthenticatedVaultRequest_returns401() {
+    void live_unauthenticatedVaultRequest_returns401() throws Exception {
         ResponseEntity<String> response = restTemplate.getForEntity(url("/api/vault"), String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(response.getHeaders().getContentType()).isNotNull();
+        assertThat(response.getHeaders().getContentType().toString()).contains("json");
+        JsonNode unauthJson = objectMapper.readTree(response.getBody());
+        assertThat(unauthJson.get("status").asText()).isEqualTo("ERROR");
     }
 
     @Test
@@ -380,6 +384,19 @@ class RealTimeLiveE2ETest {
         assertThat(searchResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         JsonNode searchJson = objectMapper.readTree(searchResponse.getBody());
         assertThat(searchJson.get("status").asText()).isEqualTo("SUCCESS");
+
+        HttpHeaders askHeaders = new HttpHeaders();
+        askHeaders.setContentType(MediaType.APPLICATION_JSON);
+        askHeaders.setBearerAuth(accessToken);
+        ResponseEntity<String> askResponse = restTemplate.postForEntity(
+                url("/api/vault/ask"),
+                new HttpEntity<>(Map.of("question", "hacker news"), askHeaders),
+                String.class
+        );
+        assertThat(askResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode askJson = objectMapper.readTree(askResponse.getBody());
+        assertThat(askJson.get("status").asText()).isEqualTo("SUCCESS");
+        assertThat(askJson.get("data").get("answer").asText()).isNotBlank();
 
         // Resurface feed
         ResponseEntity<String> resurfaceResponse = restTemplate.exchange(
@@ -559,31 +576,26 @@ class RealTimeLiveE2ETest {
         assertThat(listResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         JsonNode listJson = objectMapper.readTree(listResponse.getBody());
         assertThat(listJson.get("data").isArray()).isTrue();
-        assertThat(listJson.get("data").size()).isGreaterThanOrEqualTo(8);
+        assertThat(listJson.get("data").size()).isGreaterThanOrEqualTo(3);
+        assertThat(listJson.get("data").toString()).contains("youtube");
+        assertThat(listJson.get("data").toString()).doesNotContain("reposSynced");
 
-        // Toggle GitHub plugin
         Map<String, Object> toggleBody = Map.of("enabled", true);
         HttpEntity<Map<String, Object>> toggleReq = new HttpEntity<>(toggleBody, authHeaders);
-        ResponseEntity<String> toggleResponse = restTemplate.postForEntity(
-                url("/api/plugins/github/toggle"), toggleReq, String.class
-        );
-        assertThat(toggleResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
-        JsonNode toggleJson = objectMapper.readTree(toggleResponse.getBody());
-        assertThat(toggleJson.get("data").get("enabled").asBoolean()).isTrue();
 
-        // Test plugin connection
+        // Email connector is always available
         ResponseEntity<String> testResponse = restTemplate.postForEntity(
-                url("/api/plugins/github/test"), toggleReq, String.class
+                url("/api/plugins/email/test"), toggleReq, String.class
         );
         assertThat(testResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         JsonNode testJson = objectMapper.readTree(testResponse.getBody());
         assertThat(testJson.get("data").get("success").asBoolean()).isTrue();
 
-        // Trigger manual sync
-        ResponseEntity<String> syncResponse = restTemplate.postForEntity(
-                url("/api/plugins/github/sync"), toggleReq, String.class
+        // YouTube toggle requires a connected account
+        ResponseEntity<String> toggleResponse = restTemplate.postForEntity(
+                url("/api/plugins/youtube/toggle"), toggleReq, String.class
         );
-        assertThat(syncResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(toggleResponse.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test

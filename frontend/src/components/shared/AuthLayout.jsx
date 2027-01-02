@@ -20,7 +20,7 @@ export default function AuthLayout({ children, title, subtitle }) {
 
       {/* Header bar accessible to all visitors */}
       <header className="relative z-10 w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
-        <Link to="/login" className="flex items-center gap-2.5 group">
+        <Link to="/" className="flex items-center gap-2.5 group">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-teal-600 to-teal-400 flex items-center justify-center shadow-sm shadow-teal-500/20 group-hover:scale-105 transition-transform">
             <Brain className="w-5 h-5 text-white" />
           </div>

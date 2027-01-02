@@ -79,7 +79,7 @@ export default function Analytics() {
           <BarChart2 className="w-6 h-6 text-teal-600" />
           <span>Analytics</span>
         </h1>
-        <p className="text-sm text-slate-500 mt-1">How you save, and what your intelligence score says about it.</p>
+        <p className="text-sm text-slate-500 mt-1">A simple picture of what you have saved.</p>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

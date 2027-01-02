@@ -15,55 +15,41 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Cold start (fewer than 20 items): text/context similarity is unreliable signal at that
- * volume, so ranking falls back to recency + importance only.
+ * Ranks vault items for resurfacing and search.
  *
- * Otherwise, ranks by true semantic similarity: the query and each candidate item are
- * both embedded via {@link AIService#generateEmbedding}, and compared with cosine
- * similarity. An item that hasn't been embedded yet (or a query embedding failure) never
- * silently drops out — it falls back to the same keyword/Jaccard + emotional/life-context
- * scoring this class used before embeddings existed.
+ * Resurfacing with an empty query still uses a cold-start recency+importance score below
+ * {@link #COLD_START_THRESHOLD} items, because there is no query to match against.
+ * Search always scores against the query — keyword overlap from the first saved item,
+ * plus cosine similarity once embeddings exist — so a visitor can save three links and
+ * immediately find the right one.
  */
 @Service
 public class ContextDetector {
 
     private static final Logger log = LoggerFactory.getLogger(ContextDetector.class);
 
-    /** Below this many total items for a user, ranking falls back to the cold-start path. */
+    /** Below this many total items for a user, resurfacing falls back to the cold-start path. */
     public static final int COLD_START_THRESHOLD = 20;
 
     private final ContextKeywordDetector contextKeywordDetector;
     private final AIService aiService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /**
-     * @param contextKeywordDetector used to classify both the query and each candidate
-     *                               item's emotional/life context for the keyword fallback
-     * @param aiService              supplies semantic embeddings for the query and items
-     */
     public ContextDetector(ContextKeywordDetector contextKeywordDetector, AIService aiService) {
         this.contextKeywordDetector = contextKeywordDetector;
         this.aiService = aiService;
     }
 
     /**
-     * Ranks candidate vault items against a free-text query. Below
-     * {@link #COLD_START_THRESHOLD} total items for the user, falls back to a
-     * recency+importance score instead of semantic similarity, since similarity signal is
-     * unreliable at that volume; otherwise scores each candidate by cosine similarity
-     * between the query's embedding and the item's stored embedding, falling back to
-     * keyword/context matching for any item (or query) with no embedding available.
-     *
-     * @param query               free-text search query (may be empty, not null)
-     * @param candidates          vault items to rank
-     * @param totalUserItemCount  the user's total item count, used to decide cold-start
-     * @return candidates sorted by descending score, each paired with its score and a
-     *         short human-readable reason
+     * Ranks candidates for resurfacing. Below {@link #COLD_START_THRESHOLD} this ignores
+     * the (usually empty) query and scores by recency + importance. Search must call
+     * {@link #rankForSearch} instead.
      */
     public List<ScoredVaultItem> rank(String query, List<VaultItem> candidates, int totalUserItemCount) {
         boolean coldStart = totalUserItemCount < COLD_START_THRESHOLD;
@@ -114,6 +100,120 @@ public class ContextDetector {
         return new ScoredVaultItem(item, score, reason);
     }
 
+    private String buildReason(double textScore, double emotionalScore, double lifeScore, VaultItem item) {
+        if (emotionalScore > 0 && lifeScore > 0) {
+            return "Matches your " + item.getEmotionalContext().name().toLowerCase() + " mood and " + item.getLifeContext().name().toLowerCase() + " focus";
+        }
+        if (lifeScore > 0) {
+            return "Relevant to " + item.getLifeContext().name().toLowerCase();
+        }
+        if (emotionalScore > 0) {
+            return "Matches your current " + item.getEmotionalContext().name().toLowerCase() + " mood";
+        }
+        if (textScore > 0) {
+            return "Similar content to your search";
+        }
+        return "Weak match";
+    }
+
+    /**
+     * Query-aware ranking used by vault search and the Chrome overlay. Always matches
+     * against the query, regardless of vault size. Hybrid score:
+     * keyword overlap (title/url/summary/tags) plus cosine similarity when both the
+     * query and the item have embeddings.
+     */
+    public List<ScoredVaultItem> rankForSearch(String query, List<VaultItem> candidates) {
+        Optional<List<Float>> queryEmbedding = (query == null || query.isBlank())
+                ? Optional.empty()
+                : aiService.generateEmbedding(query);
+
+        EmotionalContext queryEmotional = contextKeywordDetector.detectEmotional(query);
+        LifeContext queryLife = contextKeywordDetector.detectLife(query);
+        Set<String> queryTokens = tokenize(query);
+        String normalizedQuery = query == null ? "" : query.toLowerCase(Locale.ROOT).trim();
+
+        return candidates.stream()
+                .map(item -> scoreSearchItem(item, queryEmbedding, queryTokens, normalizedQuery, queryEmotional, queryLife))
+                .sorted(Comparator.comparingDouble(ScoredVaultItem::score).reversed())
+                .collect(Collectors.toList());
+    }
+
+    private ScoredVaultItem scoreSearchItem(VaultItem item, Optional<List<Float>> queryEmbedding,
+                                            Set<String> queryTokens, String normalizedQuery,
+                                            EmotionalContext queryEmotional, LifeContext queryLife) {
+        double keyword = keywordScore(item, queryTokens, normalizedQuery, queryEmotional, queryLife);
+        Optional<List<Float>> itemEmbedding = parseEmbedding(item);
+
+        if (queryEmbedding.isPresent() && itemEmbedding.isPresent()) {
+            double similarity = Math.max(0.0, CosineSimilarity.of(queryEmbedding.get(), itemEmbedding.get()));
+            double hybrid = (similarity * 0.60) + (keyword * 0.40);
+            int percentage = (int) Math.round(similarity * 100);
+            String reason = keyword >= 0.45
+                    ? "Keyword match, " + percentage + "% semantically related"
+                    : percentage + "% related to your search";
+            return new ScoredVaultItem(item, hybrid, reason);
+        }
+
+        return new ScoredVaultItem(item, keyword, keywordReason(item, keyword, queryTokens, normalizedQuery));
+    }
+
+    private double keywordScore(VaultItem item, Set<String> queryTokens, String normalizedQuery,
+                                EmotionalContext queryEmotional, LifeContext queryLife) {
+        String haystack = searchableText(item);
+        double phrase = (!normalizedQuery.isBlank() && haystack.contains(normalizedQuery)) ? 1.0 : 0.0;
+
+        Set<String> itemTokens = itemTokens(item);
+        double overlap = tokenOverlap(queryTokens, itemTokens);
+        double jaccard = jaccardSimilarity(queryTokens, itemTokens);
+
+        double titleBoost = 0.0;
+        if (item.getTitle() != null && !normalizedQuery.isBlank()
+                && item.getTitle().toLowerCase(Locale.ROOT).contains(normalizedQuery)) {
+            titleBoost = 0.25;
+        }
+
+        double emotionalScore = item.getEmotionalContext() == queryEmotional && queryEmotional != EmotionalContext.NEUTRAL ? 0.08 : 0.0;
+        double lifeScore = item.getLifeContext() == queryLife && queryLife != LifeContext.OTHER ? 0.08 : 0.0;
+
+        double score = Math.max(phrase, (overlap * 0.70) + (jaccard * 0.30)) + titleBoost + emotionalScore + lifeScore;
+        return Math.min(1.0, score);
+    }
+
+    private String keywordReason(VaultItem item, double keyword, Set<String> queryTokens, String normalizedQuery) {
+        if (item.getTitle() != null && !normalizedQuery.isBlank()
+                && item.getTitle().toLowerCase(Locale.ROOT).contains(normalizedQuery)) {
+            return "Title matches your search";
+        }
+        if (!queryTokens.isEmpty() && tokenOverlap(queryTokens, itemTokens(item)) > 0) {
+            return "Matches words in this saved item";
+        }
+        if (keyword > 0) {
+            return "Related to your search";
+        }
+        return "Weak match";
+    }
+
+    private double tokenOverlap(Set<String> queryTokens, Set<String> itemTokens) {
+        if (queryTokens.isEmpty() || itemTokens.isEmpty()) {
+            return 0.0;
+        }
+        long hits = queryTokens.stream().filter(itemTokens::contains).count();
+        return (double) hits / queryTokens.size();
+    }
+
+    private String searchableText(VaultItem item) {
+        StringBuilder sb = new StringBuilder();
+        if (item.getTitle() != null) sb.append(item.getTitle()).append(' ');
+        if (item.getSummary() != null) sb.append(item.getSummary()).append(' ');
+        if (item.getUrl() != null) sb.append(item.getUrl()).append(' ');
+        if (item.getTags() != null) {
+            for (Tag tag : item.getTags()) {
+                sb.append(tag.getName()).append(' ');
+            }
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
     private Optional<List<Float>> parseEmbedding(VaultItem item) {
         if (item.getEmbedding() == null || item.getEmbedding().isBlank()) {
             return Optional.empty();
@@ -134,22 +234,6 @@ public class ContextDetector {
         return importance * 0.5 + recency * 0.5;
     }
 
-    private String buildReason(double textScore, double emotionalScore, double lifeScore, VaultItem item) {
-        if (emotionalScore > 0 && lifeScore > 0) {
-            return "Matches your " + item.getEmotionalContext().name().toLowerCase() + " mood and " + item.getLifeContext().name().toLowerCase() + " focus";
-        }
-        if (lifeScore > 0) {
-            return "Relevant to " + item.getLifeContext().name().toLowerCase();
-        }
-        if (emotionalScore > 0) {
-            return "Matches your current " + item.getEmotionalContext().name().toLowerCase() + " mood";
-        }
-        if (textScore > 0) {
-            return "Similar content to your search";
-        }
-        return "Weak match";
-    }
-
     private double jaccardSimilarity(Set<String> a, Set<String> b) {
         if (a.isEmpty() || b.isEmpty()) {
             return 0.0;
@@ -162,20 +246,14 @@ public class ContextDetector {
     }
 
     private Set<String> itemTokens(VaultItem item) {
-        StringBuilder sb = new StringBuilder();
-        if (item.getTitle() != null) sb.append(item.getTitle()).append(' ');
-        if (item.getSummary() != null) sb.append(item.getSummary()).append(' ');
-        for (Tag tag : item.getTags()) {
-            sb.append(tag.getName()).append(' ');
-        }
-        return tokenize(sb.toString());
+        return tokenize(searchableText(item));
     }
 
     private Set<String> tokenize(String text) {
         if (text == null || text.isBlank()) {
             return Set.of();
         }
-        return Arrays.stream(text.toLowerCase().split("[^a-z0-9]+"))
+        return Arrays.stream(text.toLowerCase(Locale.ROOT).split("[^a-z0-9]+"))
                 .filter(t -> t.length() > 2)
                 .collect(Collectors.toSet());
     }

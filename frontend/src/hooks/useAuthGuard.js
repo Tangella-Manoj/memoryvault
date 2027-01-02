@@ -3,50 +3,60 @@ import { useEffect, useState } from 'react'
 import { useAuthStore } from '../stores/authStore'
 import api from '../lib/api'
 
+let restoreInFlight = null
+
+function restoreSession(refreshToken) {
+  if (!restoreInFlight) {
+    restoreInFlight = api
+      .post('/auth/refresh', { refreshToken })
+      .then((res) => {
+        const data = res.data?.data
+        if (!data) {
+          throw new Error('No token returned in refresh response')
+        }
+        useAuthStore.getState().login(data)
+        return data
+      })
+      .finally(() => {
+        restoreInFlight = null
+      })
+  }
+  return restoreInFlight
+}
+
 export function useAuthGuard() {
-  const { accessToken, refreshToken, login, logout } = useAuthStore()
+  const { accessToken, refreshToken, logout } = useAuthStore()
   const [isRestoring, setIsRestoring] = useState(!accessToken && !!refreshToken)
   const navigate = useNavigate()
 
   useEffect(() => {
-    // Case 1: No credentials at all -> immediate redirect to login
     if (!accessToken && !refreshToken) {
       navigate('/login', { replace: true })
       return
     }
 
-    // Case 2: In-memory accessToken missing, but refreshToken exists -> restore session via silent refresh
     if (!accessToken && refreshToken) {
-      let isMounted = true
-      api.post('/auth/refresh', { refreshToken })
-        .then((res) => {
-          if (isMounted) {
-            const data = res.data?.data
-            if (data) {
-              login(data)
-            } else {
-              logout()
-              navigate('/login', { replace: true })
-            }
-          }
-        })
+      let cancelled = false
+      restoreSession(refreshToken)
         .catch(() => {
-          if (isMounted) {
+          if (!cancelled) {
             logout()
             navigate('/login', { replace: true })
           }
         })
         .finally(() => {
-          if (isMounted) {
+          if (!cancelled) {
             setIsRestoring(false)
           }
         })
 
       return () => {
-        isMounted = false
+        cancelled = true
       }
     }
-  }, [accessToken, refreshToken, login, logout, navigate])
+
+    setIsRestoring(false)
+  }, [accessToken, refreshToken, logout, navigate])
 
   return {
     isAuthenticated: !!accessToken,

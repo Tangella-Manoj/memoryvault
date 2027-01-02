@@ -34,6 +34,30 @@ public class OpenGraphExtractor {
      *         field the page doesn't provide is {@code null} (body text is {@code ""} instead)
      * @throws java.io.IOException if the page can't be fetched (network error, timeout, non-2xx)
      */
+    /**
+     * Same as {@link #extract(String)}, but never throws: a timeout, 4xx/5xx, or DNS
+     * failure returns fallback metadata derived from the URL itself so enrichment can
+     * still mark the item PROCESSED and keep it searchable.
+     */
+    public OpenGraphMetadata extractOrFallback(String url) {
+        try {
+            return extract(url);
+        } catch (Exception ex) {
+            return fallback(url);
+        }
+    }
+
+    public OpenGraphMetadata fallback(String url) {
+        String host = url;
+        try {
+            host = java.net.URI.create(url).getHost();
+        } catch (Exception ignored) {
+            // keep the raw URL
+        }
+        String title = (host == null || host.isBlank()) ? url : host;
+        return new OpenGraphMetadata(title, url, null, url);
+    }
+
     public OpenGraphMetadata extract(String url) throws java.io.IOException {
         // Fast-path for YouTube: OEmbed provides clean title, channel author, and high-res thumbnail with 0 auth
         java.util.regex.Matcher ytMatcher = YT_PATTERN.matcher(url);

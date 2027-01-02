@@ -29,7 +29,10 @@ api.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    // For authenticated API routes that receive 401, attempt silent token refresh once
+    // For authenticated API routes that receive 401, attempt silent token refresh once.
+    // Anonymous visitors must not be bounced to /login — that previously happened because
+    // a health ping to a protected path returned 401 and this interceptor treated every
+    // 401 as an expired session.
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true
       const storedRefreshToken = useAuthStore.getState().refreshToken
@@ -63,11 +66,6 @@ api.interceptors.response.use(
             window.location.href = '/login'
           }
           return Promise.reject(refreshErr)
-        }
-      } else {
-        useAuthStore.getState().logout()
-        if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
-          window.location.href = '/login'
         }
       }
     }

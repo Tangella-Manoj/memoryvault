@@ -7,7 +7,9 @@ export default function App() {
   useEffect(() => {
     // Non-blocking pre-warm ping to Render API
     // Initiates container wakeup early so subsequent operations are fast
-    api.get('/actuator/health').catch(() => {})
+    const apiBase = api.defaults.baseURL || ''
+    const healthUrl = apiBase.replace(/\/api\/?$/, '') + '/actuator/health'
+    fetch(healthUrl).catch(() => {})
   }, [])
 
   return (

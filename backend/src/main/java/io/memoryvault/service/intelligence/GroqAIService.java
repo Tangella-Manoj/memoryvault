@@ -77,6 +77,29 @@ public class GroqAIService implements AIService {
     }
 
     @Override
+    public Optional<String> generateAnswer(String question, String groundedContext) {
+        if (!chatEnabled || question == null || question.isBlank() || groundedContext == null || groundedContext.isBlank()) {
+            return Optional.empty();
+        }
+        String prompt = """
+                Answer the question using ONLY the vault sources below. If the sources do not contain the answer, say you could not find it in the vault.
+                Cite sources by their [n] number. Keep the answer under 120 words.
+
+                Question: %s
+
+                Sources:
+                %s
+                """.formatted(question, groundedContext);
+        try {
+            String response = chatModel.generate(prompt);
+            return response == null || response.isBlank() ? Optional.empty() : Optional.of(response.trim());
+        } catch (Exception ex) {
+            log.warn("Groq answer call failed: {}", ex.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    @Override
     public Optional<List<Float>> generateEmbedding(String text) {
         if (!embeddingEnabled || text == null || text.isBlank()) {
             return Optional.empty();

@@ -2,55 +2,48 @@
 
 ![CI](https://github.com/Tangella-Manoj/memoryvault/actions/workflows/ci.yml/badge.svg)
 
-People save hundreds of articles, videos, and tweets they mean to revisit — and almost never do. MemoryVault is an intelligence layer over your saved links: it detects what each item is about, understands the emotional and life context you saved it in, and proactively resurfaces forgotten items when they're actually relevant again, instead of leaving them to rot in a bookmarks folder.
+MemoryVault is a personal vault for links you mean to revisit. Save a URL from the web app, Chrome extension, email, YouTube, or mobile share sheet. A Spring Boot API enriches the page, stores it, and lets you search, rediscover, and ask questions against what you actually saved.
 
-**Deployment status:** production infrastructure (`render.yaml`, a Postgres-compatible schema, Vercel config, and the `memoryvault.stacknode.dev` / `api.stacknode.dev` domain wiring) is committed and ready — see [Deploying to production](#deploying-to-production). Nothing has actually been deployed from this environment: that step needs a real Render account, Vercel account, and Name.com DNS access, none of which exist in this sandbox. Until someone runs that step, the app runs locally only (Quick start below).
+**Live demo:** [memoryvault.stacknode.dev](https://memoryvault.stacknode.dev) (frontend). The API is wired at `api.stacknode.dev`. Local run instructions are below.
 
 ### The search overlay, live
 
-The Chrome extension's contextual search overlay, actually running against DuckDuckGo — this is a real recording of the real extension, not a mockup:
+The Chrome extension's contextual search overlay, recorded against DuckDuckGo:
 
 ![MemoryVault's search overlay appearing above DuckDuckGo results while typing "career growth tips"](docs/search-overlay-demo.gif)
 
 ## Architecture
 
-All 6 ingestion channels feed the same enrichment pipeline and land in the same vault:
+```mermaid
+flowchart TB
+  subgraph ingest [Ingestion]
+    Web[Web app save]
+    Ext[Chrome extension]
+    Share[PWA share target]
+    Email[Email inbox]
+    YT[YouTube sync]
+  end
 
+  ingest --> API[Spring Boot REST API]
+  API --> Enrich["@Async enrichment: fetch, summarize, tag, embed"]
+  Enrich --> AI[AIService: Ollama in dev, Groq plus HuggingFace in prod]
+  API --> Search[Hybrid search and ask-your-vault]
+  API --> Resurface[ResurfaceEngine and digest]
+  API --> DB[(MySQL local / PostgreSQL prod)]
+  UI[React Vite frontend] --> API
 ```
-                    ┌─ Manual save (web app "+" button) ─────────┐
-                    ├─ Chrome auto-capture (Instagram/Twitter) ──┤
-                    ├─ Contextual search overlay (read-only) ····┤   (surfaces existing items,
-                    ├─ PWA share target (Android) ───────────────┤    doesn't create new ones)
-                    ├─ Personal email inbox (SMTP / Mailgun) ────┤
-                    └─ YouTube sync (OAuth, 6-hourly) ───────────┘
-                                        │
-                                        ▼
-                    ┌──────────────────────────────────────┐
-                    │           Spring Boot REST API         │
-                    │  ┌────────────────────────────────┐  │      ┌─────────────┐
-                    │  │ @Async enrichment pipeline       │──┼────▶│ AIService    │
-                    │  │ (summarize, tag, embed)          │  │      │ Ollama (dev) │
-                    │  └────────────────────────────────┘  │      │ Groq+HF(prod)│
-                    │                                       │      └─────────────┘
-                    │  ┌────────────────────────────────┐  │
-                    │  │ ResurfaceEngine + EngagementPattern│  │      ┌─────────────┐
-                    │  │ Service → NotificationScheduler   │──┼────▶│ Web Push /   │
-                    │  └────────────────────────────────┘  │      │ FCM (VAPID)  │
-                    └──────────────┬─────────────────────────┘      └─────────────┘
-                                   │ JDBC
-                                   ▼
-                    ┌──────────────────────────┐
-                    │ MySQL 8 (Docker, local)   │
-                    │  — or —                    │
-                    │ PostgreSQL (Render, prod)  │
-                    └──────────────────────────┘
-                                   ▲
-                                   │ HTTPS/JSON
-                    ┌──────────────────────────┐
-                    │ React (Vite) — served      │
-                    │ locally or from Vercel     │
-                    └──────────────────────────┘
-```
+
+## Features
+
+- JWT access tokens with refresh-token rotation and role checks
+- Save, list, retrieve, delete, and rediscover vault items
+- Async enrichment with retries for items stuck in `PROCESSING` or `FAILED`
+- Hybrid search: keyword overlap plus cosine similarity when embeddings exist
+- Ask your vault: retrieve matching items, then answer with cited sources
+- Resurfacing feed, forgotten-item list, daily digest, and analytics
+- Chrome extension quick-save, selection-save, and search overlay
+- Email ingestion, PWA share target, bulk import, optional YouTube OAuth sync
+- Rate limiting on login/save/import, Actuator health, OpenAPI docs at `/swagger-ui.html`
 
 **Environment isolation**: Java 17 + Maven via SDKMAN (`backend/.sdkmanrc`) with Maven Wrapper as the real guarantee (`./mvnw` works with no SDKMAN installed). Node 20 via nvm (`frontend/.nvmrc`). MySQL and Ollama run only in Docker locally — no system MySQL is ever touched. Production swaps MySQL for a Render-managed PostgreSQL instance via the `prod` Spring profile; nothing else in the app changes (see [Deploying to production](#deploying-to-production)).
 
@@ -192,7 +185,8 @@ Every response uses this envelope:
 | GET | `/api/vault?page=&size=` | Paginated listing |
 | POST | `/api/vault/save` | `{ url, source? }` — returns immediately, enrichment happens async |
 | GET | `/api/vault/{id}` | Single item |
-| GET | `/api/vault/search?q=` | Context-aware search (not keyword) |
+| GET | `/api/vault/search?q=` | Hybrid keyword + embedding search |
+| POST | `/api/vault/ask` | `{ question }` — answer grounded in matching vault items |
 | GET | `/api/vault/resurface?limit=` | Ranked resurfacing feed |
 | GET | `/api/vault/forgotten` | 30+ day unviewed high-importance items |
 | POST | `/api/vault/{id}/rediscover` | Mark an item as revisited |
@@ -334,9 +328,9 @@ Separately, `EngagementPatternService` learns *when* to resurface: it buckets ea
 
 **4. A bounded, generously-sized thread pool with `CallerRunsPolicy`, never an unbounded pool or the default `AbortPolicy`.** An unbounded `Executors.newCachedThreadPool()` can exhaust OS threads under burst load; a bounded pool with a too-small queue and the default `AbortPolicy` silently drops work when full (and worse, when that drop happens inside a Spring transaction-synchronization callback, the exception is swallowed entirely — see the bulk-import bug in git history). `CallerRunsPolicy` guarantees backpressure instead of data loss.
 
-**5. Context-aware search/resurfacing over keyword search, with an explicit cold-start fallback.** A from-scratch similarity engine is worth less than users' trust in early results — below 20 items, `ContextDetector` deliberately skips real similarity scoring (unreliable signal at that volume) and falls back to recency + importance, rather than returning noisy "smart" results that erode trust in the feature.
+**5. Search always matches the query; resurfacing can still cold-start.** Below 20 items, the resurfacing feed ranks by recency and importance because there is no query. Search never uses that path: even a three-item vault ranks by keyword overlap, then by cosine similarity once embeddings exist.
 
-**6. Semantic search (embeddings + cosine similarity) over keyword/Jaccard matching, with a fallback that never silently drops a result.** `GET /api/vault/search` embeds the query and compares it against each item's stored embedding by cosine similarity, returning only results above a 0.30 similarity floor — this is what lets "how to concentrate and avoid distractions" surface an article about deep work with zero shared words. An item without an embedding yet (mid-backfill, or a transient AI-service failure) still gets scored, just via the older keyword-based method, rather than being excluded from search results entirely.
+**6. Hybrid search with a fallback that never silently drops a result.** `GET /api/vault/search` scores title/URL/summary/tag overlap and, when both sides have embeddings, blends in cosine similarity. An item without an embedding still ranks on keywords. `POST /api/vault/ask` retrieves those hits and answers from them, citing sources.
 
 **7. One `AIService` interface, two free implementations, selected by Spring profile.** The paid Claude API is gone entirely — `dev` uses a local Ollama container (`llama3.1:8b` + `nomic-embed-text`, zero cost, zero key), `prod` uses Groq's free-tier OpenAI-compatible API plus HuggingFace's hosted embedding API. The rest of the codebase (`ContentIntelligenceService`, `ContextDetector`) depends only on the interface and needed zero changes to swap providers.
 
@@ -344,11 +338,10 @@ Separately, `EngagementPatternService` learns *when* to resurface: it buckets ea
 
 - **No live deployment exists yet.** `render.yaml`, `sql/postgres/schema.sql`, `frontend/vercel.json`, and the `stacknode.dev` domain wiring are all committed and were verified locally (a real Postgres 16 container validated the schema against every JPA entity with `ddl-auto: validate`), but nothing has actually been deployed to Render/Vercel or pointed at real DNS — see [Deploying to production](#deploying-to-production) for the exact remaining steps and why they need real account access this environment doesn't have.
 - **No per-user rate limiting on AI service calls** beyond the request-level retry/backoff — a user hitting `/vault/save` at the 30/minute cap repeatedly generates a lot of Ollama/Groq/HuggingFace traffic, though none of it costs money on any of the three.
-- **The 401 authentication-entry-point returns the correct status code but Tomcat's default HTML error page, not the app's JSON envelope** — a known, flagged gap, not yet root-caused.
 - **No database connection pool tuning for scale** — HikariCP defaults are unchanged; under sustained high concurrency (see the bulk-import bugs found and fixed in git history) this is the next place contention would surface.
 - **No per-user AI provider key support** — one shared Groq/HuggingFace key (prod) or local Ollama instance (dev) for the whole deployment.
 - **Digest generation and BehaviorLearner are single-node cron (`@Scheduled`)** — running more than one backend instance would double-run both jobs; there's no distributed lock.
-- **The Chrome extension's `host_permissions` and CORS origin are hardcoded to `localhost:8091`** — deploying the backend elsewhere requires updating both (documented above) and repacking the extension.
+- **The Chrome extension talks to `https://api.stacknode.dev/api` by default** (`extension/background.js`). Point it at `http://localhost:8091/api` for a local backend.
 - **No image optimization or CDN** for saved item thumbnails — `ogImageUrl` is stored and served as-is from the source site.
 - **Instagram/Twitter content scripts are untested against real logged-in accounts** — this sandbox has no real Instagram/Twitter credentials, so they were verified via request interception against the real origins with synthetic DOM content instead.
 - **PWA share target is unverified on a physical Android device** — no phone or HTTPS tunnel available here; the full flow (SW interception → `/share-target` → save) was verified in a real desktop browser instead.

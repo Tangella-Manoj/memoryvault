@@ -15,7 +15,13 @@ management:
       exposure:
         # Note: only /actuator/health is in SecurityConfig's permitAll list.
         # scheduledtasks and behaviorLearner endpoints require valid authentication.
-        include: health,scheduledtasks,behaviorLearner
+        include: health,info,scheduledtasks,behaviorLearner
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
 
 app:
   jwt:
